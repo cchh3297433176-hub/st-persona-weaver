@@ -50,7 +50,10 @@ with sync_playwright() as playwright:
         const avatar='user-default.png';
         await people.initPersona(avatar,'Fixture Player',marker,'', {position:0, depth:2, role:0, silent:true});
         await people.setUserAvatar(avatar,{toastPersonaNameChange:false});
-        if(extensions.getContext().characterId==null) await native.selectCharacterById(0,{switchMenu:false});
+        let current=extensions.getContext();
+        if(!current.characters?.[current.characterId]?.avatar) await native.selectCharacterById(0,{switchMenu:false});
+        current=extensions.getContext();
+        if(!current.getCurrentChatId?.()) await native.getChat();
         power_user.persona_description = marker;
         power_user.persona_description_position = 0;
         const ctx=extensions.getContext();
@@ -113,6 +116,7 @@ with sync_playwright() as playwright:
     page.locator('#pw-persona-tweaker-panel').click()
     modal=page.get_by_role('dialog').filter(has_text='人设微调').last
     modal.wait_for()
+    assert modal.evaluate("x=>getComputedStyle(x).getPropertyValue('--ptw-surface').trim()")
     page.screenshot(path=str(shots/'persona-tweaker-native-390.png'),animations='disabled')
     assert not errors,errors
     browser.close()

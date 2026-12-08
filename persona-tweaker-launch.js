@@ -3,6 +3,26 @@ const panelId = 'pw-persona-tweaker-panel';
 const iconMarkup = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 4v16M12 4v16M19 4v16M2 9h6m1 6h6m1-5h6"/></svg>';
 let launching;
 let runtimePromise;
+let stylesPromise;
+
+function loadTweakerStyles() {
+    if (stylesPromise) return stylesPromise;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.id = 'pw-persona-tweaker-css';
+    link.href = new URL('./persona-tweaker-ui.css', import.meta.url).href;
+    stylesPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('stylesheet timeout')), 8000);
+        link.onload = () => { clearTimeout(timer); resolve(); };
+        link.onerror = () => { clearTimeout(timer); reject(new Error('stylesheet failed')); };
+        document.head.append(link);
+    }).catch(error => {
+        link.remove();
+        stylesPromise = null;
+        throw error;
+    });
+    return stylesPromise;
+}
 
 export function initializeTweaker() {
     runtimePromise ||= import('./persona-tweaker-runtime.js')
@@ -19,7 +39,7 @@ export async function openTweaker() {
     if (launching) return launching;
     launching = Promise.resolve().then(async () => {
         await initializeTweaker();
-        const { openPersonaTweaker } = await import('./persona-tweaker-ui.js');
+        const [{ openPersonaTweaker }] = await Promise.all([import('./persona-tweaker-ui.js'), loadTweakerStyles()]);
         await openPersonaTweaker();
     }).catch(() => {
         globalThis.toastr?.error('无法打开人设微调，请刷新后再试。');
