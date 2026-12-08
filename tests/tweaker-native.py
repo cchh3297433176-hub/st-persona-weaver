@@ -51,6 +51,8 @@ with sync_playwright() as playwright:
         await people.initPersona(avatar,'Fixture Player',marker,'', {position:0, depth:2, role:0, silent:true});
         await people.setUserAvatar(avatar,{toastPersonaNameChange:false});
         if(extensions.getContext().characterId==null) await native.selectCharacterById(0,{switchMenu:false});
+        power_user.persona_description = marker;
+        power_user.persona_description_position = 0;
         const ctx=extensions.getContext();
         const scope=store.resolvePersonaTweakerScope(ctx,{personaId:avatar,personaName:'Fixture Player'});
         if (!scope.entityId || !scope.chatId) throw Error('synthetic account has no active card/chat');
@@ -64,10 +66,19 @@ with sync_playwright() as playwright:
         provider.oai_settings.chat_completion_source='openai';
         provider.oai_settings.openai_model='gpt-4o-mini';
         provider.oai_settings.stream_openai=false;
+        provider.oai_settings.squash_system_messages=false;
         native.setOnlineStatus('online');
         document.querySelector('#send_textarea').value='A synthetic test message.';
         window.fixtureRun=()=>native.Generate('normal');
         window.fixtureOriginal=()=> power_user.persona_descriptions[avatar].description;
+        window.fixtureDiagnostics=()=>({
+          status:rt.getPersonaTweakerRuntimeContext().lastStatus,
+          scope:rt.getPersonaTweakerRuntimeContext().scope,
+          cfg:extensions.extension_settings['st-persona-weaver']?.personaTweaker?.enabled,
+          api:extensions.getContext().mainApi,
+          pos:power_user.persona_description_position,
+          roles:provider.promptManager?.messages?.getCollection?.()?.map(r=>[r.identifier,r.role]),
+        });
     }""",{'marker':marker,'append':append})
     page.evaluate("() => {window.fixtureRun().catch(e=>console.error('GEN fixture',e.message));}")
     page.wait_for_function("document.querySelectorAll('#chat .mes').length>1")
@@ -76,11 +87,30 @@ with sync_playwright() as playwright:
         page.wait_for_timeout(200)
     assert send, 'no OpenAI-format outgoing native request'
     data=send[-1]['messages']
+    if not any(append in str(m.get('content')) for m in data): print('DIAGNOSTICS',page.evaluate('window.fixtureDiagnostics()'),'outgoing',[(m.get('role'),marker in str(m.get('content'))) for m in data],flush=True)
     assert sum(append in str(m.get('content')) for m in data)==1
     assert any(marker+'\n'+append==m.get('content') for m in data),data[:3]
     assert page.evaluate("() => window.fixtureOriginal()")==marker
     print('PASS native Generate → outgoing messages, non-destructive, exact single application')
-    page.evaluate("document.querySelector('#pw-persona-tweaker-native').click()")
+    page.evaluate("""async () => {
+        await Promise.resolve();
+        const ext=(await import('/scripts/extensions.js')).extension_settings;
+        ext.tavern_helper={script:{enabled:{global:true},scripts:[
+            {id:'565d3ac6-820f-4bc2-83a8-6ae4c5879932',enabled:true,name:'User人设微调'},
+        ]}};
+        document.querySelector('#send_textarea').value='Second synthetic message.';
+        await window.fixtureRun();
+    }""")
+    assert len(send)>=2
+    assert any(m.get('content')==marker for m in send[-1]['messages'])
+    assert not any(append in str(m.get('content')) for m in send[-1]['messages'])
+    assert page.evaluate("() => window.fixtureDiagnostics().status.code")=='legacy-active'
+    print('PASS native outgoing request was not changed by the new feature when legacy was active')
+    page.evaluate("document.querySelector('#pw_persona_tool_btn').click()")
+    page.locator('#pw-btn-gen').wait_for()
+    assert page.locator('#pw-persona-tweaker-panel').is_visible()
+    assert page.locator('.pw-mode-item').count()>=2
+    page.locator('#pw-persona-tweaker-panel').click()
     modal=page.get_by_role('dialog').filter(has_text='人设微调').last
     modal.wait_for()
     page.screenshot(path=str(shots/'persona-tweaker-native-390.png'),animations='disabled')
