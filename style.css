@@ -1068,3 +1068,25 @@
     .pw-avatar-add-btn { width: 28px; height: 28px; }
     .pw-context-row { padding: 6px 8px; font-size: 0.9em; }
 }
+
+/* Human-facing entrances only. The lazily loaded editor owns its own layout. */
+.pw-tabs .pw-tweaker-entry,
+#pw-persona-tweaker-native {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .35rem;
+    min-block-size: 36px;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+}
+.pw-tweaker-entry svg {
+    flex: 0 0 auto;
+    color: currentColor;
+}
+#pw-persona-tweaker-native { inline-size: max-content; margin-block: .22rem; }
+#pw-persona-tweaker-native:focus-visible,
+.pw-tabs .pw-tweaker-entry:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 480px) {
+    .pw-tabs .pw-tweaker-entry { margin-inline-start: auto; min-block-size: 40px; }
+}

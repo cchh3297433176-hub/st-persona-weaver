@@ -3,6 +3,7 @@ import { extension_settings, getContext } from "../../../extensions.js";
 import { saveSettingsDebounced, callPopup, getRequestHeaders, saveChat, reloadCurrentChat, saveCharacterDebounced, getThumbnailUrl } from "../../../../script.js";
 import { getUserAvatars, user_avatar } from "../../../personas.js";
 import { generatePersonaAvatar, mountAvatarGenerator } from "./avatar.js";
+import { initializeTweaker, mountTweakerEntry, openTweaker, tweakerPanelButton } from './persona-tweaker-launch.js';
 
 const extensionName = "st-persona-weaver";
 const CURRENT_VERSION = "3.5.0";
@@ -2037,6 +2038,7 @@ async function openCreatorPopup() {
             <div class="pw-tab" data-tab="api">API</div>
             <div class="pw-tab" data-tab="system">系统</div>
             <div class="pw-tab" data-tab="history">记录</div>
+            ${tweakerPanelButton()}
         </div>
     </div>
 
@@ -3100,6 +3102,7 @@ function bindEvents() {
         toastr.success("人设已复制");
     });
 
+    $(document).on('click.pw', '#pw-persona-tweaker-panel', openTweaker);
     $(document).on('click.pw', '.pw-tab', function () {
         $('.pw-tab').removeClass('active'); $(this).addClass('active');
         $('.pw-view').removeClass('active');
@@ -4869,7 +4872,9 @@ function addPersonaButton() {
 }
 
 jQuery(async () => {
-    addPersonaButton(); 
+    addPersonaButton();
+    mountTweakerEntry();
+    void initializeTweaker(); 
     bindEvents(); 
     loadThemeCSS('style.css'); // Default theme
     console.log(`[PW] Persona Weaver Loaded (v${CURRENT_VERSION})`);
