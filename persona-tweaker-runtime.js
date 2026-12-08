@@ -12,6 +12,7 @@ import {
 } from './persona-tweaker-store.js';
 
 const INSTALLED = Symbol.for('st-persona-weaver.tweaker-runtime.v1');
+const legacyCache = new WeakMap();
 const LEGACY_ID = '565d3ac6-820f-4bc2-83a8-6ae4c5879932';
 const PERSONA_PROMPT = 'personaDescription';
 const own = (object, key) => object != null && Object.hasOwn(object, key);
@@ -52,11 +53,15 @@ function expand(text, context = getContext(), strict = false) {
 function hasOwnMacro(name, macros) { return Object.hasOwn(macros, name); }
 
 function legacyDefinition(node) {
+    const previous = legacyCache.get(node);
     const id = String(node?.id ?? node?.script_id ?? '').toLowerCase();
     const name = typeof node?.name === 'string' ? node.name.trim().replace(/\s+/g, '') : '';
-    return id === LEGACY_ID || /^(?:user人设微调|personatweaker)(?:[vV][0-9.]+)?$/i.test(name)
-        || (typeof node?.content === 'string' && node.content.includes('persona_tweaker')
-            && node.content.includes('GENERATE_AFTER_DATA'));
+    const content = typeof node?.content === 'string' ? node.content : '';
+    if (previous?.id === id && previous.name === name && previous.content === content) return previous.matches;
+    const matches = id === LEGACY_ID || /^(?:user人设微调|personatweaker)(?:[vV][0-9.]+)?$/i.test(name)
+        || (content.includes('persona_tweaker') && content.includes('GENERATE_AFTER_DATA'));
+    legacyCache.set(node, { id, name, content, matches });
+    return matches;
 }
 
 /** Fail closed on an active (or unknown enabled) copy of the helper script.
@@ -128,7 +133,7 @@ export function getPersonaTweakerRuntimeContext() {
     return {
         scope, baseText, mainChatId, parentChatId: mainChatId, personas: personaDirectory(context),
         legacyActive: legacyPersonaTweakerActive(),
-        lastStatus: globalThis[INSTALLED]?.readStatus() ?? { code: 'not-run' },
+        lastStatus: globalThis[INSTALLED]?.readStatus?.() ?? { code: 'not-run' },
     };
 }
 
@@ -206,7 +211,8 @@ function validNative(message, context) {
 
 function sameRun(run, context, scope) {
     return Boolean(run && identityScope(scope) === run.scopeKey
-        && context.chatMetadata === run.metadata && context.mainApi === run.api);
+        && context.chatMetadata === run.metadata && context.mainApi === run.api
+        && context.chatCompletionSettings?.chat_completion_source === run.source);
 }
 
 export function initPersonaTweakerRuntime() {
@@ -233,7 +239,8 @@ export function initPersonaTweakerRuntime() {
         const scope = nativeScope(context);
         // This hook should never attach a description from an unspecified chat.
         if (!scope.chatKey || !context.chatMetadata || context.mainApi !== 'openai') return;
-        run = { scopeKey: identityScope(scope), metadata: context.chatMetadata, api: context.mainApi, consumed: false };
+        run = { scopeKey: identityScope(scope), metadata: context.chatMetadata, api: context.mainApi,
+            source: context.chatCompletionSettings?.chat_completion_source, consumed: false };
     });
     bind('GENERATE_AFTER_DATA', async (data, dryRun) => {
         if (dryRun || !data || typeof data !== 'object' || handled.has(data)) return;
@@ -257,6 +264,7 @@ export function initPersonaTweakerRuntime() {
             const current = getContext();
             const latest = findNativePersonaCell(data.prompt, promptManager?.messages);
             if (run !== ticket || !sameRun(ticket, current, nativeScope(current)) || rawConfig() !== configRef
+                || current.name1 !== context.name1 || current.name2 !== context.name2
                 || nativeSettings(current).persona_description !== raw || !validNative(data, current)
                 || legacyPersonaTweakerActive() || latest?.holder !== cell.holder || latest?.text !== cell.text) {
                 return status('context-changed');
@@ -284,7 +292,8 @@ export function initPersonaTweakerRuntime() {
         notify('persona-tweaker:branch-option', { sourceCount: option.sourceCount });
     }
     bind('CHAT_CHANGED', () => onContextChange(true));
-    for (const name of ['CHARACTER_SELECTED', 'GROUP_SELECTED', 'PERSONA_CHANGED', 'MAIN_API_CHANGED', 'CHAT_RENAMED']) {
+    for (const name of ['CHARACTER_SELECTED', 'GROUP_SELECTED', 'PERSONA_CHANGED', 'MAIN_API_CHANGED', 'CHAT_RENAMED',
+        'CHATCOMPLETION_SOURCE_CHANGED', 'CHATCOMPLETION_MODEL_CHANGED', 'CONNECTION_PROFILE_LOADED']) {
         bind(name, () => onContextChange(false));
     }
     for (const name of ['GENERATION_ENDED', 'GENERATION_STOPPED']) bind(name, () => { run = null; });
