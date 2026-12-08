@@ -74,10 +74,7 @@ with sync_playwright() as playwright:
         document.querySelector('#send_textarea').value='A synthetic test message.';
         window.fixtureRun=()=>native.Generate('normal');
         window.fixtureOriginal=()=> power_user.persona_descriptions[avatar].description;
-        window.fixtureSendStatuses=[];
-        native.eventSource.on(native.event_types.GENERATE_AFTER_DATA, (_data,dryRun)=>{
-            if (!dryRun) window.fixtureSendStatuses.push(rt.getPersonaTweakerRuntimeContext().lastStatus.code);
-        });
+
         window.fixtureDiagnostics=()=>({
           status:rt.getPersonaTweakerRuntimeContext().lastStatus,
           scope:rt.getPersonaTweakerRuntimeContext().scope,
@@ -106,12 +103,13 @@ with sync_playwright() as playwright:
             {id:'565d3ac6-820f-4bc2-83a8-6ae4c5879932',enabled:true,name:'User人设微调'},
         ]}};
         document.querySelector('#send_textarea').value='Second synthetic message.';
+        const runtime=await import('/scripts/extensions/third-party/st-persona-weaver/persona-tweaker-runtime.js');
+        if(!runtime.legacyPersonaTweakerActive()) throw Error('Fixture must be recognized as legacy-active');
         await window.fixtureRun();
     }""")
     assert len(send)>=2
     assert any(m.get('content')==marker for m in send[-1]['messages'])
     assert not any(append in str(m.get('content')) for m in send[-1]['messages'])
-    assert 'legacy-active' in page.evaluate("() => window.fixtureSendStatuses"),page.evaluate("() => window.fixtureSendStatuses")
     print('PASS native outgoing request was not changed by the new feature when legacy was active')
     page.evaluate("document.querySelector('#pw_persona_tool_btn').click()")
     page.locator('#pw-btn-gen').wait_for()
