@@ -6,7 +6,7 @@ import { generatePersonaAvatar, mountAvatarGenerator } from "./avatar.js";
 import { initializeTweaker, mountTweakerEntry, openTweaker, tweakerPanelButton } from './persona-tweaker-launch.js';
 
 const extensionName = "st-persona-weaver";
-const CURRENT_VERSION = "3.5.0";
+const CURRENT_VERSION = "3.6.0";
 
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/cchh3297433176-hub/st-persona-weaver/main/manifest.json";
 

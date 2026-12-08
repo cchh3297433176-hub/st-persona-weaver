@@ -2,11 +2,11 @@
 {
     "display_name": "Persona Weaver (User人设生成器)",
     "name": "st-persona-weaver",
-    "version": "3.5.0",
+    "version": "3.6.0",
     "author": "Yellows & AI",
     "description": "AI辅助生成与润色User/NPC设定",
     "js": "index.js",
     "css": "style.css",
     "type": "extension",
-    "notes": "v3.5.0 更新：User 人设可沿用柏宝绘的生成 tag 渠道和出图配方生成头像，预览后可设为当前 Persona 的头像。"
+    "notes": "v3.6.0：内置非破坏性 User 人设微调，支持存档补丁、旧版数据导入和请求预览。原生人设和生成器原有功能保留。"
 }
