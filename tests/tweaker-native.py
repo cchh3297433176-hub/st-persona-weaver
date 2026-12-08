@@ -74,6 +74,10 @@ with sync_playwright() as playwright:
         document.querySelector('#send_textarea').value='A synthetic test message.';
         window.fixtureRun=()=>native.Generate('normal');
         window.fixtureOriginal=()=> power_user.persona_descriptions[avatar].description;
+        window.fixtureSendStatuses=[];
+        native.eventSource.on(native.event_types.GENERATE_AFTER_DATA, (_data,dryRun)=>{
+            if (!dryRun) window.fixtureSendStatuses.push(rt.getPersonaTweakerRuntimeContext().lastStatus.code);
+        });
         window.fixtureDiagnostics=()=>({
           status:rt.getPersonaTweakerRuntimeContext().lastStatus,
           scope:rt.getPersonaTweakerRuntimeContext().scope,
@@ -107,14 +111,14 @@ with sync_playwright() as playwright:
     assert len(send)>=2
     assert any(m.get('content')==marker for m in send[-1]['messages'])
     assert not any(append in str(m.get('content')) for m in send[-1]['messages'])
-    assert page.evaluate("() => window.fixtureDiagnostics().status.code")=='legacy-active'
+    assert 'legacy-active' in page.evaluate("() => window.fixtureSendStatuses"),page.evaluate("() => window.fixtureSendStatuses")
     print('PASS native outgoing request was not changed by the new feature when legacy was active')
     page.evaluate("document.querySelector('#pw_persona_tool_btn').click()")
     page.locator('#pw-btn-gen').wait_for()
     assert page.locator('#pw-persona-tweaker-panel').is_visible()
     assert page.locator('.pw-mode-item').count()>=2
     page.locator('#pw-persona-tweaker-panel').click()
-    modal=page.get_by_role('dialog').filter(has_text='人设微调').last
+    modal=page.locator('dialog.ptw-dialog')
     modal.wait_for()
     assert modal.evaluate("x=>getComputedStyle(x).getPropertyValue('--ptw-surface').trim()")
     page.screenshot(path=str(shots/'persona-tweaker-native-390.png'),animations='disabled')
