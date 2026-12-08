@@ -159,7 +159,7 @@ export function reviewPersonaTweakerImport(input, {kind,context}={}) {
         for (const key of Object.keys(data.chats)) {
             let tuple;
             try { tuple=JSON.parse(key); } catch {}
-            if (Array.isArray(tuple)&&tuple.length===3&&['character','group'].includes(tuple[0])) {
+            if (Array.isArray(tuple)&&(tuple.length===3||tuple.length===4)&&['character','group'].includes(tuple[0])) {
                 const rows=(tuple[0]==='group'?groups:chars).filter(x=>
                     tuple[0]==='group'?String(x?.id)===tuple[1]:x?.avatar===tuple[1]);
                 groupResult('chat',key,rows);
@@ -228,10 +228,22 @@ export function getLegacyPersonaTweaker(settings) {
     return own(variables,'persona_tweaker') ? variables.persona_tweaker : null;
 }
 
-export function personaChatKey(entityType, entityId, chatId) {
+export function personaChatKey(entityType, entityId, chatId, integrity=null) {
     const file=normalizeChat(chatId);
+    const token=typeof integrity==='string' && integrity && integrity.length<=128 ? integrity : null;
     return ['character','group'].includes(entityType) && typeof entityId==='string' && entityId && file
-        ? JSON.stringify([entityType,entityId,file]) : null;
+        ? JSON.stringify([entityType,entityId,file,...(token?[token]:[])]) : null;
+}
+function qualifiedChatKeys(map, scope) {
+    let keys=[];
+    for (const key of Object.keys(map??{})) {
+        if (!key.startsWith('[')) continue;
+        try {
+            const [kind,entity,file,token]=JSON.parse(key);
+            if (typeof token==='string' && kind===scope.entityType && entity===scope.entityId && file===scope.chatId) keys.push(key);
+        } catch {}
+    }
+    return keys;
 }
 
 export function resolvePersonaTweakerScope(context, {personaName,personaId}={}) {
@@ -247,12 +259,15 @@ export function resolvePersonaTweakerScope(context, {personaName,personaId}={}) 
     const uniqueName=Boolean(name && Array.isArray(candidates) && candidates.filter(item=>item?.name===name).length===1);
     const actualChat=typeof context?.chatId==='string' ? context.chatId : context?.getCurrentChatId?.();
     const chatId=normalizeChat(actualChat);
+    const chatIntegrity=context?.chatMetadata?.integrity;
+    const nativeKey=personaChatKey(entityType,entityId,chatId,chatIntegrity);
+    const filenameKey=personaChatKey(entityType,entityId,chatId);
     const people=context?.powerUserSettings?.personas ?? {};
     const display=personaName??(personaId?people[personaId]:null)??context?.name1??'';
     const alternatives=Object.keys(people).filter(k=>people[k]===display);
     return {
         entityType,entityKind,entityId,entityName:name,entityKey:entityId,
-        chatId,chatKey:personaChatKey(entityType,entityId,chatId),
+        chatId,chatKey:nativeKey,legacyStableChatKey:nativeKey!==filenameKey?filenameKey:null,
         legacyEntityKey:uniqueName?name:null,
         legacyChatKey:uniqueName&&chatId?(isGroup?'group:':'')+name+'::'+chatId:null,
         legacyChatAlternate:uniqueName&&actualChat&&actualChat!==chatId?(isGroup?'group:':'')+name+'::'+actualChat:null,
@@ -263,7 +278,7 @@ export function resolvePersonaTweakerScope(context, {personaName,personaId}={}) 
 
 function bindingRoute(scope, level) {
     if (level==='entity') return [scope.entityKind,scope.entityKey??scope.entityId,[scope.legacyEntityKey]];
-    if (level==='chat') return ['chats',scope.chatKey,[scope.legacyChatKey,scope.legacyChatAlternate]];
+    if (level==='chat') return ['chats',scope.chatKey,[scope.legacyStableChatKey,scope.legacyChatKey,scope.legacyChatAlternate]];
     throw new Error('无效的人设微调范围');
 }
 
@@ -272,7 +287,13 @@ export function readBinding(data,scope,level) {
     if (!kind || !key) return null;
     const map=data?.[kind];
     if (own(map,key)) return map[key];
-    for (const alias of aliases) if (alias && own(map,alias)) return map[alias];
+    for (const alias of aliases) {
+        if (!alias || !own(map,alias)) continue;
+        // A stable binding for another integrity token proves this filename was
+        // anchored elsewhere. Never reactivate the old alias for a reused name.
+        if (kind==='chats' && qualifiedChatKeys(map,scope).some(k=>k!==key)) return null;
+        return map[alias];
+    }
     return null;
 }
 
@@ -290,22 +311,25 @@ function writeBinding(data,scope,level,fn) {
     // even when empty, so old aliases cannot reanimate a removed patch.
 }
 
-function branchParent(scope,mainChatId) {
+function branchParent(scope,mainChatId,data) {
     const file=normalizeChat(mainChatId);
     if (!file || file===scope.chatId || !scope.chatKey) return null;
     const legacyBase=scope.legacyEntityKey?(scope.entityType==='group'?'group:':'')+scope.legacyEntityKey+'::':'';
-    return {...scope,chatId:file,chatKey:personaChatKey(scope.entityType,scope.entityId,file),
+    const parentScope={...scope,chatId:file};
+    const candidates=qualifiedChatKeys(data?.chats,parentScope);
+    if (candidates.length>1) return null; // renamed/reused parent names cannot be guessed.
+    return {...parentScope,chatKey:candidates[0]??personaChatKey(scope.entityType,scope.entityId,file), legacyStableChatKey:null,
         legacyChatKey:legacyBase?legacyBase+file:null,
         legacyChatAlternate:legacyBase&&file!==mainChatId?legacyBase+mainChatId:null,
     };
 }
 export function personaBranchInfo(data,scope,mainChatId) {
-    const parent=branchParent(scope,mainChatId);
+    const parent=branchParent(scope,mainChatId,data);
     if (!parent) return null;
     const source=readBinding(data,parent,'chat')?.patches??[];
     const target=readBinding(data,scope,'chat')?.patches??[];
     const marks=data?.prompted_branches??[];
-    const prompted=[scope.chatKey,scope.legacyChatKey,scope.legacyChatAlternate].some(key=>key&&marks.includes(key));
+    const prompted=[scope.chatKey,scope.legacyStableChatKey,scope.legacyChatKey,scope.legacyChatAlternate].some(key=>key&&marks.includes(key));
     return {
         mainChatId:parent.chatId,currentChatId:scope.chatId, sourceCount:source.length, targetCount:target.length,prompted,
         canInherit:source.length>0&&!target.length,
@@ -313,7 +337,7 @@ export function personaBranchInfo(data,scope,mainChatId) {
     };
 }
 function branchDecision(data,scope,mainChatId,choice) {
-    const parent=branchParent(scope,mainChatId);
+    const parent=branchParent(scope,mainChatId,data);
     const info=personaBranchInfo(data,scope,mainChatId);
     if (!info?.sourceCount) throw new Error('没有可继承的分支微调');
     if (choice==='inherit') {

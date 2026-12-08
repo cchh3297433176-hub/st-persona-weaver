@@ -163,3 +163,17 @@ test('migration review reports unresolved and duplicate scopes without changing 
     assert.equal(absent.unresolved[0].key,'Missing');
     assert.deepEqual(absent.danglingLibrary,['unknown']);
 });
+
+test('native chat integrity prevents copied/reused filename aliases from applying across saves',async()=>{
+    const f=fixture();await f.store.importLegacy();
+    const original=resolve({chatId:'parent',chatMetadata:{integrity:'one'}});
+    const reused=resolve({chatId:'parent',chatMetadata:{integrity:'two'}});
+    const child=resolve({chatMetadata:{integrity:'branch'}});
+    assert.notEqual(original.chatKey,reused.chatKey);
+    assert.equal(readBinding(f.store.get().data,original,'chat').patches.length,1);
+    await f.store.updateBinding(original,'chat',xs=>xs);
+    assert.equal(readBinding(f.store.get().data,reused,'chat'),null);
+    assert.equal(f.store.branchInfo(child,'parent').sourceCount,1);
+    await f.store.updateBinding(reused,'chat',xs=>xs.push(entry()));
+    assert.equal(f.store.branchInfo(child,'parent'),null);
+});
