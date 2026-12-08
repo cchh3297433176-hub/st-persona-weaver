@@ -4874,7 +4874,7 @@ function addPersonaButton() {
 jQuery(async () => {
     addPersonaButton();
     mountTweakerEntry();
-    void initializeTweaker(); 
+    void initializeTweaker();
     bindEvents(); 
     loadThemeCSS('style.css'); // Default theme
     console.log(`[PW] Persona Weaver Loaded (v${CURRENT_VERSION})`);
