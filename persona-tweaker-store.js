@@ -201,8 +201,9 @@ function rawEnvelope(settings) {
 const validated=new WeakMap();
 function validateEnvelope(raw) {
     if (raw==null) return envelope();
-    if (!plain(raw) || raw.version!==VERSION || size(raw)>MAX_BYTES) throw err();
+    if (!plain(raw) || raw.version!==VERSION) throw err();
     if (validated.has(raw)) return validated.get(raw);
+    if (size(raw)>MAX_BYTES) throw err();
     const out={version:VERSION,enabled:bool(raw.enabled,false),data:normalizePersonaConfig(raw.data),
         ...(raw.importedLegacy===true?{importedLegacy:true}:{}),
     };
@@ -371,34 +372,79 @@ function mergeConfig(old,incoming) {
 }
 
 /** One serialized save path; native caller can supply an awaited/checked save. */
-export function createPersonaTweakerStore({settings,save}) {
+export function createPersonaTweakerStore({settings,save,measure=()=>{}}) {
     if (!plain(settings) || typeof save!=='function') throw new TypeError('需要酒馆配置和保存函数');
-    let queue=Promise.resolve();
-    const get=()=>clone(readPersonaTweaker(settings));
-    const transact=(action)=>{
+    let queue=Promise.resolve(), depth=0, switchJob=null, phase='', lastError='', uncertain=false;
+    const subscribers=new Set();
+    const now=()=>globalThis.performance?.now() ?? Date.now();
+    const getPersistence=()=>({pending:depth>0, queued:Math.max(0,depth-1),
+        switchPending:!!switchJob, intended:switchJob?.value, phase, lastError, uncertain});
+    const notify=()=>{for(const fn of subscribers){try{fn(getPersistence());}catch{/* UI observers cannot cancel persistence. */}}};
+    const get=()=>{
+        const start=now(), result=clone(readPersonaTweaker(settings));
+        measure('config-read',now()-start);
+        return result;
+    };
+    const transact=(action,{target}={})=>{
+        if (uncertain) return Promise.reject(new Error(lastError));
+        // Support one already scheduled edit, but never accumulate unbounded writes.
+        if (depth>=2) return Promise.reject(new Error('还有修改在保存，请稍后再试。'));
+        const entered=now();
+        depth++;
+        lastError='';
+        if (phase==='') phase='queued';
         const work=queue.catch(()=>{}).then(async()=>{
+            if (uncertain) throw new Error(lastError);
+            measure('queue',now()-entered,depth-1);
+            const started=now();
             const parent=settings[PERSONA_WEAVER_KEY];
             if (parent!==undefined && !plain(parent)) throw err();
             const prior=rawEnvelope(settings);
-            const draft=clone(validateEnvelope(prior));
-            const value=action(draft);
-            if (value && typeof value.then==='function') throw new Error('微调编辑必须同步返回');
-            if (value===NO_CHANGE) return false;
-            const normalized=validateEnvelope(draft);
-            if (size(normalized)>MAX_BYTES) throw err();
+            const previous=validateEnvelope(prior);
+            let value, normalized;
+            if (target!==undefined) {
+                if (previous.enabled===target) return false;
+                // Only a boolean changes. Share the already validated data even for
+                // large imports; snapshots returned to callers remain detached.
+                normalized={...previous,enabled:target};
+                if (target===false && size(normalized)>MAX_BYTES) throw err();
+                validated.set(normalized,normalized);
+            } else {
+                const draft=clone(previous);
+                value=action(draft);
+                if (value && typeof value.then==='function') throw new Error('微调编辑必须同步返回');
+                if (value===NO_CHANGE) return false;
+                normalized=validateEnvelope(draft);
+                if (size(normalized)>MAX_BYTES) throw err();
+                validated.set(normalized,normalized);
+            }
+            measure('config-prepare',now()-started);
             const container=parent??(settings[PERSONA_WEAVER_KEY]={});
             container[PERSONA_TWEAKER_KEY]=normalized;
-            try { await save(normalized); }
-            catch(error) {
+            try {
+                await save(normalized,(next)=>{phase=next;notify();});
+            } catch(error) {
                 if (container[PERSONA_TWEAKER_KEY]===normalized) {
-                    if (prior===undefined) delete container[PERSONA_TWEAKER_KEY];
-                    else container[PERSONA_TWEAKER_KEY]=prior;
+                    const authoritative=error?.personaSave==='mismatch' ? error.actual : prior;
+                    if (authoritative===undefined) delete container[PERSONA_TWEAKER_KEY];
+                    else container[PERSONA_TWEAKER_KEY]=authoritative;
                 }
+                if (error?.personaSave==='unknown') uncertain=true;
                 throw error;
             }
-            return value ?? clone(normalized);
+            return value ?? true;
+        }).catch(error=>{
+            lastError=error?.message || '保存失败。';
+            throw error;
+        }).finally(()=>{
+            depth--;
+            if (switchJob?.work===work) switchJob=null;
+            phase=depth?'queued':'';
+            notify();
         });
         queue=work;
+        if (target!==undefined) switchJob={value:target,work};
+        notify();
         return work;
     };
     const importData=(source,{kind,replace=false}={},legacy=false)=>{
@@ -413,8 +459,10 @@ export function createPersonaTweakerStore({settings,save}) {
         });
     };
     return {
-        get, mutate:action=>transact(draft=>action(draft.data,draft)),
-        setEnabled:value=>transact(draft=>{draft.enabled=bool(value,false);}),
+        get, getPersistence, getEnabled:()=>readPersonaTweaker(settings).enabled,
+        subscribePersistence:fn=>{subscribers.add(fn);return ()=>subscribers.delete(fn);},
+        mutate:action=>transact(draft=>action(draft.data,draft)),
+        setEnabled:value=>switchJob?.work ?? transact(null,{target:bool(value,false)}),
         updateBinding:(scope,level,change)=>transact(draft=>{writeBinding(draft.data,scope,level,change);}),
         transferBinding:(scope,sourceLevel,recordId)=>transact(draft=>{
             if (sourceLevel!=='entity' && sourceLevel!=='chat') throw new Error('无效的人设微调范围');
@@ -463,11 +511,11 @@ export function createPersonaTweakerStore({settings,save}) {
 const NO_CHANGE=Symbol('no change');
 
 const stores = new WeakMap();
-export function getPersonaTweakerStore(settings, save) {
+export function getPersonaTweakerStore(settings, save, measure) {
     if (!plain(settings)) throw new TypeError('需要酒馆配置');
     let value=stores.get(settings);
     if (!value) {
-        value=createPersonaTweakerStore({settings,save});
+        value=createPersonaTweakerStore({settings,save,measure});
         stores.set(settings,value);
     }
     return value;

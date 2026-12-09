@@ -47,9 +47,9 @@ async function setup() {
     const manager={};
     const savedSettings=()=>({extension_settings:settings});
     const sandbox=vm.createContext({
-        console,structuredClone,crypto,document:doc, AbortSignal, TextEncoder,
+        console,structuredClone,crypto,document:doc, AbortSignal,AbortController, Headers, TextEncoder,performance,setTimeout,clearTimeout,
         CustomEvent:class { constructor(type,{detail}){this.type=type;this.detail=detail;} },
-        fetch:async()=>{network++;return {ok:true,json:async()=>({settings:JSON.stringify(savedSettings())})};},
+        fetch:async()=>{network++;return {ok:true,status:200,text:async()=>JSON.stringify({settings:JSON.stringify(savedSettings())})};},
     });
     vm.runInContext('globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));', sandbox);
     const realm = value => vm.runInContext('('+JSON.stringify(value)+')', sandbox);
@@ -59,10 +59,10 @@ async function setup() {
         for(const [k,v] of Object.entries(exports))this.setExport(k,v);
     },{context:sandbox}));
     mock('../../../extensions.js',{getContext:()=>scope,extension_settings:settings});
-    mock('../../../../script.js',{eventSource:events,event_types:Object.fromEntries(names.map(x=>[x,x])),saveSettings:async()=>{nativeSaves++;}});
+    mock('../../../../script.js',{eventSource:events,event_types:Object.fromEntries(names.map(x=>[x,x])),saveSettings:async()=>{nativeSaves++;},getThumbnailUrl:(_type,id)=>'/thumbnail?file='+encodeURIComponent(id)});
     mock('../../../personas.js',{persona_description_positions:{IN_PROMPT:0},user_avatar:'selected.png'});
     mock('../../../openai.js',{promptManager:manager});
-    for(const name of ['persona-tweaker-core.js','persona-tweaker-store.js']){
+    for(const name of ['persona-tweaker-core.js','persona-tweaker-store.js','persona-tweaker-readback.js']){
         modules.set('./'+name,new vm.SourceTextModule(await fromRepo(name),{context:sandbox,identifier:name}));
     }
     const m=new vm.SourceTextModule(await fromRepo('persona-tweaker-runtime.js'),{context:sandbox});

@@ -2,11 +2,11 @@
 {
     "display_name": "Persona Weaver (User人设生成器)",
     "name": "st-persona-weaver",
-    "version": "3.6.0",
+    "version": "3.6.1",
     "author": "Yellows & AI",
     "description": "AI辅助生成与润色User/NPC设定",
     "js": "index.js",
     "css": "style.css",
     "type": "extension",
-    "notes": "v3.6.0：内置非破坏性 User 人设微调，支持存档补丁、旧版数据导入和请求预览。原生人设和生成器原有功能保留。"
+    "notes": "v3.6.1：目标 User 可搜索并优先显示当前和绑定人设；发送开关保存时可关闭窗口或切换标签，配置回读在兼容浏览器的后台线程核对。"
 }

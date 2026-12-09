@@ -1,4 +1,5 @@
 import { applyPersonaTweaksAsync } from './persona-tweaker-core.js';
+import { createPersonaPicker } from './persona-tweaker-picker.js';
 import { readBinding, makePersonaPatch, parsePersonaTweakerImport } from './persona-tweaker-store.js';
 
 const OPS = [['append','追加'],['prepend','前置'],['insert','锚点插入'],['delete','删除匹配'],['replace','替换匹配']];
@@ -94,7 +95,7 @@ let activeEditor;
 // Called on demand from either existing Persona Weaver entry point; native dialog
 // works over SillyTavern popups without changing their backing DOM or styles.
 export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={}) {
-    if(activeEditor?.isConnected) return activeEditor;
+    if(activeEditor?.open) return activeEditor;
     const opener=document.activeElement;
     const dialog=el('dialog','ptw-dialog');
     dialog.dataset.theme=lightTheme()?'light':'dark';
@@ -122,10 +123,14 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
     dialog.showModal();
     const life=new AbortController();
     dialog.addEventListener('cancel',event=>{event.preventDefault();requestClose();});
-    dialog.addEventListener('close',()=>{life.abort();activeEditor=null;dialog.remove();opener?.focus?.();},{once:true});
+    dialog.addEventListener('close',()=>{
+        life.abort();dialog.remove();
+        if(activeEditor===dialog){activeEditor=null;opener?.focus?.();}
+    },{once:true});
 
     let store, contextInfo, contextKey, snapshot=null, libraryMap=new Map(), tab=tabs.has(initial)?initial:'entity', busy=false;
     let editor=null, picker=null, importReview=null, epoch=0, stale=false, libraryQuery='', previewAbort=null;
+    let switchControl=null, switchStatus=null, hadSwitch=false, wasPending=false, submittedEditor=null, submittedRevision=0;
     life.signal.addEventListener('abort',()=>previewAbort?.abort());
     document.addEventListener('persona-tweaker:context-changed',()=>{
         if(!adapter||!contextInfo||busy)return;
@@ -144,14 +149,17 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
         store=adapter.store;
         if(!store?.get || !adapter.context)throw new Error('未能连接人设微调的数据层。');
         await readContext();
-        if(dialog.isConnected){text('仅改变发送给 AI 的人设文本，不改原人设。');render();}
+        if(dialog.open){
+            const unsubscribe=store.subscribePersistence?.(refreshPersistence);
+            if(unsubscribe)life.signal.addEventListener('abort',unsubscribe,{once:true});
+            text('');render();refreshPersistence(store.getPersistence?.());
+        }
     } catch(error) { if(dialog.isConnected){text(error.message,'error');root.replaceChildren(heading('无法打开人设微调','请关闭后重试。'));} }
     return dialog;
 
     function text(message,type='') {status.textContent=message;status.dataset.type=type;}
     function requestClose() {
-        if(busy)return;
-        if(editor?.dirty&&!confirm('放弃未保存的补丁修改？'))return;
+        if(editor?.dirty&&(editor!==submittedEditor||(editor.revision??0)!==submittedRevision)&&!confirm('放弃未保存的补丁修改？'))return;
         dialog.close();
     }
     function available(level) {
@@ -176,24 +184,25 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
         contextLabel.textContent=[scope.entityName??contextInfo.entityName,scope.personaName&&'User · '+scope.personaName].filter(Boolean).join('  /  ')||'尚未打开角色';
     }
     async function demandCurrent() {
-        const now=await adapter.context();
+        const now=adapter.getScope ? await adapter.getScope() : await adapter.context();
         if(identity(now.scope??now)!==contextKey) {
             stale=true;
             throw new Error('角色、聊天或 User 已切换，请重新载入再修改。');
         }
     }
     function setTab(next) {
-        if(!tabs.has(next)||busy)return;
-        if(editor?.dirty&&!confirm('放弃未保存的补丁修改？'))return;
+        if(!tabs.has(next)||tab===next)return;
+        if(editor?.dirty&&(editor!==submittedEditor||(editor.revision??0)!==submittedRevision)&&!confirm('放弃未保存的补丁修改？'))return;
         tab=next;editor=null;picker=null;importReview=null;render();
     }
     function render({keepScroll=false}={}) {
-        if(!store||!contextInfo||!dialog.isConnected)return;
+        if(!store||!contextInfo||!dialog.open)return;
         epoch++;
         snapshot=store.get();
         libraryMap=new Map((snapshot.data?.library??[]).map(item=>[item.id,item]));
         previewAbort?.abort();
         const y=keepScroll?root.scrollTop:0;
+        switchControl=null;switchStatus=null;
         root.replaceChildren();
         for(const [id,b] of tabs) b.setAttribute('aria-current',id===tab?'page':'false');
         if(stale) {
@@ -212,22 +221,32 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
         root.scrollTop=y;
     }
     async function work(run,success,{scoped=false,rerender=true,post}={}) {
-        if(busy)return false;
-        busy=true;frame.setAttribute('aria-busy','true');
-        const before=contextKey;
+        const saving=store.getPersistence?.();
+        if(busy||saving?.pending||saving?.uncertain) {
+            text(saving?.lastError||'还有修改在保存，请稍后再操作。',saving?.uncertain?'error':'');
+            return false;
+        }
+        busy=true;
+        const before=contextKey, view=[tab,editor,picker,importReview];
+        submittedEditor=editor;submittedRevision=editor?.revision??0;
+        const sameView=()=>before===contextKey&&view[0]===tab&&view[1]===editor&&view[2]===picker&&view[3]===importReview;
         try {
-            if(scoped)await demandCurrent();
+            if(scoped) {
+                await demandCurrent();
+                if(!dialog.open||!sameView())return false;
+            }
             const result=await run();
-            if(!dialog.isConnected)return true;
-            if(post)post(result);
-            if(rerender)render({keepScroll:before===contextKey});
+            if(!dialog.open)return true;
+            if(post&&sameView())post(result);
+            if(rerender&&(!editor&&!picker&&!importReview||sameView()))render({keepScroll:before===contextKey});
             if(success)text(typeof success==='function'?success(result):success,'success');
             return true;
         } catch(error) {
-            if(stale)render();
+            if(!dialog.open)return false;
+            if(stale||!sameView()&&!editor&&!picker&&!importReview)render({keepScroll:true});
             text(error?.message || '操作失败，数据未更新。','error');
             return false;
-        } finally {busy=false;frame.setAttribute('aria-busy','false');}
+        } finally {busy=false;submittedEditor=null;}
     }
     function data(){return read().data;}
     function libraries(){return data().library??[];}
@@ -349,11 +368,11 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
         const patch=library?card.patch:link?choice(card)?.patch:card.patch;
         const form=el('form','ptw-editor');
         const top=el('div','ptw-section-head');
-        top.append(heading(editing.index==null?'新建'+(library?'条目':'补丁'):'编辑'+(library?'条目':'补丁'),link?'这是链接。正文和操作在条目库维护，范围与启用状态可单独设置。':'先定义操作，再保存；不会改写原人设。'));
+        top.append(heading(editing.index==null?'新建'+(library?'条目':'补丁'):'编辑'+(library?'条目':'补丁'),link?'正文和操作在条目库维护。':null));
         top.append(button('返回列表',()=>{if(!editing.dirty||confirm('放弃未保存的修改？')){editor=null;render();}},{quiet:true}));
         form.append(top);
         const fields=el('div','ptw-fields');
-        const dirty=()=>{editing.dirty=true;};
+        const dirty=()=>{editing.dirty=true;editing.revision=(editing.revision??0)+1;};
         const monitor=(control,handler,event='input')=>control.addEventListener(event,()=>{handler(control);dirty();});
         if(library) {
             const name=input('条目名称',card.name);name.maxLength=160;name.required=true;
@@ -363,34 +382,13 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
             fields.append(field('条目名称',name),field('说明（可选）',memo));
         }
         if(!library){
-            const choices=[['','所有 User']];
             const roster=contextInfo.personas??[];
-            const nameCounts=new Map();
-            for(const user of roster)nameCounts.set(user.name,(nameCounts.get(user.name)||0)+1);
-            for(const object of roster) {
-                if(object?.id&&!choices.some(([id])=>id===object.id))
-                    choices.push([object.id,(object.name||'未命名')+(nameCounts.get(object.name)>1?' · '+object.id:'')]);
-            }
-            const scope=contextInfo.scope;
-            if(scope.personaId&&!choices.some(([id])=>id===scope.personaId)) choices.push([scope.personaId,scope.personaName||'当前 User']);
-            if(!scope.personaId&&scope.personaName&&!scope.personaAmbiguous) choices.push(['@current-name','当前 User · '+scope.personaName]);
-            const previousId=card.personaId|| (card.persona?'@legacy':'');
-            if(previousId==='@legacy'||editing.originalTarget?.persona&&!editing.originalTarget.personaId)
-                choices.push(['@legacy','保留旧范围 · '+(editing.originalTarget?.persona??card.persona)]);
-            else if(previousId&&!choices.some(([id])=>id===previousId))choices.push([previousId,'保留既有 User · '+(card.persona||'不在当前列表')]);
-            const target=select('目标 User',choices,previousId);
-            monitor(target,c=>{
-                if(c.value==='@legacy') {
-                    card.persona=editing.originalTarget?.persona??card.persona;
-                    card.personaId=editing.originalTarget?.personaId??'';
-                    return;
-                }
-                const found=choices.find(([id])=>id===c.value);
-                card.persona=c.value==='@current-name'?scope.personaName:roster.find(user=>user.id===c.value)?.name??found?.[1]??'';
-                if(!c.value)card.persona='';
-                card.personaId=c.value==='@current-name'?'':c.value;
-            },'change');
-            fields.append(field('目标 User',target));
+            const target=createPersonaPicker({
+                load:()=>adapter.getPersonas?.()??roster,personas:roster,
+                scope:contextInfo.scope,target:card,originalTarget:editing.originalTarget,
+                onSelect:({persona,personaId})=>{card.persona=persona;card.personaId=personaId;dirty();},
+            });
+            fields.append(target);
         }
         form.append(fields);
         if(patch&&!link) {
@@ -431,17 +429,19 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
             if(stale)return;
             if(library&&!card.name.trim()){text('条目名称不能为空。','error');return;}
             if(!link&&!patch.value.trim()){text('请填写补丁正文或匹配内容。','error');return;}
+            const submitted=copy(card);
             const success=library?'条目已保存。':'补丁已保存。';
-            const finish=()=>editor=null;
+            const revision=editing.revision??0;
+            const finish=()=>{if((editing.revision??0)===revision)editor=null;};
             if(library)void work(()=>store.mutate(next=>{
                 const index=next.library.findIndex(item=>item.id===card.id);
                 if(editing.index!==null&&index<0)throw new Error('条目已不存在。');
-                if(index<0)next.library.push(card);else next.library[index]=card;
+                if(index<0)next.library.push(submitted);else next.library[index]=submitted;
             }),success,{post:finish});
             else void work(()=>store.updateBinding(contextInfo.scope,editing.level,list=>{
                 const index=list.findIndex(item=>item.id===card.id);
                 if(editing.index!==null&&index<0)throw new Error('补丁已不存在。');
-                if(index<0)list.push(card);else list[index]=card;
+                if(index<0)list.push(submitted);else list[index]=submitted;
             }),success,{scoped:true,post:finish});
         });
         root.append(form);
@@ -517,12 +517,47 @@ export async function openPersonaTweaker({adapter=null,tab:initial='entity'}={})
         query.addEventListener('input',()=>{libraryQuery=query.value;draw();});
         root.append(top,query,list);draw();
     }
+    function refreshPersistence(state, {announce=true}={}) {
+        if(!dialog.open||!state)return;
+        const settled=hadSwitch&&!state.switchPending;
+        const finished=wasPending&&!state.pending;
+        hadSwitch=state.switchPending;wasPending=state.pending;
+        const enabled=state.switchPending?state.intended:(store.getEnabled?.()??read().enabled);
+        if(switchControl) {
+            switchControl.checked=enabled;
+            switchControl.disabled=state.pending||state.uncertain;
+            switchStatus.textContent=state.switchPending
+                ? ({queued:'等待保存…',native:'保存中…','native-slow':'服务器未返回，可先关闭',verify:'正在核对…'}[state.phase]??'保存中…')
+                : state.uncertain?'请刷新核对':enabled?'已开启':'已关闭';
+        }
+        if(!announce)return;
+        if(state.switchPending) {
+            text(state.phase==='native-slow'?'保存还在等待服务器，关闭这个窗口也能继续。':'正在保存发送时微调设置…');
+        } else if(state.lastError) {
+            text(state.lastError,'error');
+        } else if(settled) {
+            text(enabled?'发送时微调已启用。':'发送时微调已停用，补丁仍保留。','success');
+        } else if(state.pending && !busy) {
+            text('上一次修改还在保存，可以先查看其他标签页。');
+        } else if(!state.pending && !busy && status.textContent==='上一次修改还在保存，可以先查看其他标签页。') {
+            text('保存已完成。','success');
+        }
+        if((settled&&tab==='preview'||finished&&!settled&&!busy)&&!editor&&!picker&&!importReview)render({keepScroll:true});
+    }
     function renderMainSwitch() {
-        const enabled=read().enabled;
         const row=el('div','ptw-global');
-        row.append(toggle('启用发送时微调',enabled,async(value,control)=>{
-            if(!await work(()=>store.setEnabled(value),value?'发送时微调已启用。':'发送时微调已停用，补丁仍保留。'))control.checked=!value;
-        }),el('span','ptw-muted',enabled?'不改原人设':'仅保留草稿与配置'));
+        const control=toggle('启用发送时微调',read().enabled,async(value)=>{
+            try { await store.setEnabled(value); }
+            catch (error) {
+                if(!dialog.open)return;
+                refreshPersistence(store.getPersistence?.());
+                text(error?.message||'发送开关未能保存。','error');
+            }
+        });
+        switchControl=control.querySelector('input');
+        switchStatus=el('span','ptw-muted');
+        row.append(control,switchStatus);
+        refreshPersistence(store.getPersistence?.(),{announce:false});
         return row;
     }
     async function renderPreview(revision) {

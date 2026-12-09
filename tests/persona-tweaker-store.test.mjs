@@ -177,3 +177,44 @@ test('native chat integrity prevents copied/reused filename aliases from applyin
     await f.store.updateBinding(reused,'chat',xs=>xs.push(entry()));
     assert.equal(f.store.branchInfo(child,'parent'),null);
 });
+
+test('rapid toggles share one write, reopen observers see pending and later rollback',async()=>{
+    const settings={};
+    let release,signal, writes=0;
+    const store=createPersonaTweakerStore({settings,save:(_expected,phase)=>{
+        writes++;signal=phase;phase('native');
+        return new Promise((_,reject)=>{release=reject;});
+    }});
+    const a=store.setEnabled(true);
+    const b=store.setEnabled(false);
+    assert.equal(a,b);
+    assert.equal(store.getPersistence().intended,true);
+    const outcome=assert.rejects(a,/fixture timeout/);
+    await new Promise(r=>setImmediate(r));
+    assert.equal(writes,1);
+    const observed=[];
+    const stop=store.subscribePersistence(state=>observed.push(state));
+    signal('native-slow');
+    assert.equal(observed.at(-1).phase,'native-slow');
+    assert.equal(observed.at(-1).switchPending,true);
+    release(Object.assign(Error('fixture timeout'),{personaSave:'unknown'}));
+    await outcome;
+    assert.equal(store.getEnabled(),false);
+    assert.equal(observed.at(-1).pending,false);
+    assert.equal(observed.at(-1).uncertain,true);
+    await assert.rejects(store.setEnabled(true),/fixture timeout/);
+    assert.equal(writes,1);
+    stop();
+});
+
+test('server mismatch adopts confirmed settings rather than retrying automatically',async()=>{
+    const migrated={version:1,enabled:false,importedLegacy:true,data:{library:[],characters:{},groups:{},chats:{},prompted_branches:[]}};
+    const settings={};
+    const store=createPersonaTweakerStore({settings,save:async()=>{
+        throw Object.assign(Error('mismatch'),{personaSave:'mismatch',actual:migrated});
+    }});
+    await assert.rejects(store.setEnabled(true),/mismatch/);
+    assert.equal(store.get().importedLegacy,true);
+    assert.equal(store.getEnabled(),false);
+    assert.equal(store.getPersistence().uncertain,false);
+});

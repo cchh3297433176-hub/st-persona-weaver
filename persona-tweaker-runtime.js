@@ -2,10 +2,11 @@
  * verified Persona Description cell in the transient request. Do not change
  * the active persona, history, preset, world books, or global settings here. */
 import { getContext, extension_settings } from '../../../extensions.js';
-import { eventSource, event_types, saveSettings } from '../../../../script.js';
+import { eventSource, event_types, getThumbnailUrl, saveSettings } from '../../../../script.js';
 import { persona_description_positions, user_avatar } from '../../../personas.js';
 import { promptManager } from '../../../openai.js';
 import { applyPersonaTweaksAsync } from './persona-tweaker-core.js';
+import { readPersonaTweakerSettings } from './persona-tweaker-readback.js';
 import {
     PERSONA_WEAVER_KEY, PERSONA_TWEAKER_KEY, getPersonaTweakerStore as getSharedStore,
     readBinding, readPersonaTweaker, resolvePersonaTweakerScope,
@@ -88,32 +89,120 @@ export function legacyPersonaTweakerActive(settings = extension_settings, doc = 
     return false;
 }
 
-async function saveChecked(expected) {
-    await saveSettings();
-    // Upstream saveSettings logs and swallows transport failures. Confirm our
-    // one config record via the authenticated native response; never log it.
-    const context = getContext();
-    try {
-        const response = await fetch('/api/settings/get', {
-            method: 'POST', headers: context.getRequestHeaders(), cache: 'no-store',
-            body: '{}', ...(typeof AbortSignal?.timeout === 'function' ? { signal: AbortSignal.timeout(10000) } : {}),
+// Opt-in, in-memory only. Do not measure or expose any payload values.
+let saveMetrics=null;
+function measure(stage,ms,count) {
+    if (!saveMetrics) return;
+    if (saveMetrics.length>=40) saveMetrics.shift();
+    saveMetrics.push({stage,ms:Math.round(ms),...(Number.isFinite(count)?{count}:{})});
+}
+export function setPersonaTweakerSaveDiagnostics(enabled) {
+    saveMetrics=enabled===true?[]:null;
+}
+export function getPersonaTweakerSaveDiagnostics() {
+    return saveMetrics?.map(row=>({...row}))??[];
+}
+
+async function readbackInWorker(request,signal) {
+    if (typeof Worker==='function') {
+        let worker;
+        try { worker=new Worker(new URL('./persona-tweaker-readback.js',import.meta.url),{type:'module'}); }
+        catch {/* Browser/CSP does not allow module Workers. */}
+        if(worker) {
+            const result=await new Promise((resolve,reject)=>{
+                let started=false;
+                const finish=(fn,value)=>{
+                    clearTimeout(startup);
+                    signal.removeEventListener('abort',abort);
+                    worker.terminate();
+                    fn(value);
+                };
+                const abort=()=>finish(reject,new Error('aborted'));
+                const startup=setTimeout(()=>finish(resolve,null),1800);
+                signal.addEventListener('abort',abort,{once:true});
+                worker.onerror=event=>{
+                    event.preventDefault?.();
+                    if (started) finish(reject,new Error('verification-worker-failed'));
+                    else finish(resolve,null);
+                };
+                worker.onmessage=({data})=>{
+                    if (data?.type==='ready'&&!started) {
+                        clearTimeout(startup);
+                        started=true;
+                        measure('verify-worker',0);
+                        worker.postMessage({type:'read',...request});
+                    } else if (started&&(data?.type==='done'||data?.type==='failed')) {
+                        for (const sample of data.samples??[]) measure(...sample);
+                        if (data.type==='done') finish(resolve,data.result);
+                        else finish(reject,new Error('verification-readback-failed'));
+                    }
+                };
+            });
+            if (result) return result;
+        }
+    }
+    measure('verify-fallback',0);
+    return readPersonaTweakerSettings({...request,signal,measure});
+}
+
+async function saveChecked(expected,phase) {
+    // Let the checkbox and saving state paint before ST serializes its settings.
+    if (typeof requestAnimationFrame==='function' && !document.hidden) {
+        await new Promise(resolve=>{
+            const fallback=setTimeout(resolve,50);
+            requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,0);});
         });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        const verified = typeof data.settings === 'string' ? JSON.parse(data.settings) : data.settings;
-        if (JSON.stringify(verified?.extension_settings?.[PERSONA_WEAVER_KEY]?.[PERSONA_TWEAKER_KEY])
-            !== JSON.stringify(expected)) throw new Error();
+    }
+    const start=performance.now();
+    phase('native');
+    // ST 1.19.1 does not accept an AbortSignal. Never release this write
+    // while the host might still persist it; flag it slow without locking UI.
+    const slow=setTimeout(()=>phase('native-slow'),8000);
+    try { await saveSettings(); }
+    catch { measure('native-error',performance.now()-start); }
+    finally { clearTimeout(slow);measure('native',performance.now()-start); }
+
+    phase('verify');
+    const controller=new AbortController();
+    let timer, actual;
+    try {
+        const headers=new Headers(getContext().getRequestHeaders());
+        const request={headers:Object.fromEntries(headers.entries()),expected:JSON.stringify(expected)};
+        actual=await Promise.race([
+            readbackInWorker(request,controller.signal),
+            new Promise((_,reject)=>{
+                timer=setTimeout(()=>{reject(new Error('timeout'));controller.abort();},10000);
+            }),
+        ]);
     } catch {
-        throw new Error('未能确认人设微调已保存，请检查网络后重试。');
+        measure('verify-unconfirmed',performance.now()-start);
+        throw Object.assign(new Error('无法确认服务器是否已保存。此页暂不应用补丁，请刷新酒馆核对。'),{personaSave:'unknown'});
+    } finally { clearTimeout(timer); }
+    if (!actual.match) {
+        measure('verify-mismatch',performance.now()-start);
+        throw Object.assign(new Error('服务器没有保存本次状态，已恢复服务器上的配置。'),{personaSave:'mismatch',actual:actual.remote});
     }
 }
 
-export const getPersonaTweakerStore = () => getSharedStore(extension_settings, saveChecked);
+export const getPersonaTweakerStore = () => getSharedStore(extension_settings, saveChecked, measure);
 
-function personaDirectory(context) {
-    return Object.entries(nativeSettings(context).personas ?? {})
+function personaDirectory(context, details = false) {
+    const settings = nativeSettings(context);
+    const scope = details ? nativeScope(context) : null;
+    return Object.entries(settings.personas ?? {})
         .filter(([,name]) => typeof name === 'string' && name.trim())
-        .map(([id,name]) => ({ id,name }));
+        .map(([id,name]) => {
+            if (!details) return { id,name };
+            const entry = own(settings.persona_descriptions,id) ? settings.persona_descriptions[id] : null;
+            const connections = Array.isArray(entry?.connections) ? entry.connections : [];
+            // ST 1.19.1 calls the display-only remark “Persona Title”.
+            // Never read or return the Persona Description field here.
+            return { id,name,note:typeof entry?.title === 'string' ? entry.title : '',
+                bound:Boolean(scope?.entityId != null && connections.some(connection =>
+                    connection?.type === scope.entityType && String(connection.id) === String(scope.entityId))),
+                avatarUrl:getThumbnailUrl('persona',id),
+            };
+        });
 }
 
 function parentFile(context, scope) {
@@ -151,7 +240,7 @@ export const personaTweakerAdapter = Object.freeze({
     getScope: () => nativeScope(),
     getBase: () => getPersonaTweakerRuntimeContext().baseText,
     getParentChat: () => parentFile(getContext(), nativeScope()),
-    getPersonas: () => personaDirectory(getContext()),
+    getPersonas: () => personaDirectory(getContext(), true),
     reviewImport: input => getPersonaTweakerStore().reviewImport(input, { context: getContext() }),
     reviewLegacy: () => getPersonaTweakerStore().reviewLegacy({ context: getContext() }),
 });
@@ -255,7 +344,9 @@ export function initPersonaTweakerRuntime() {
         if (!validNative(data, context)) return status('unsupported-native-prompt');
         const configRef = rawConfig();
         const config = readPersonaTweaker(extension_settings);
-        if (!config.enabled || config.invalid) return status(config.invalid ? 'invalid-settings' : 'disabled');
+        const saveState=getPersonaTweakerStore().getPersistence();
+        if (!config.enabled || config.invalid || saveState.switchPending || saveState.uncertain)
+            return status(config.invalid ? 'invalid-settings' : 'disabled');
         const cell = findNativePersonaCell(data.prompt, promptManager?.messages);
         if (!cell) return status('ambiguous-or-missing-native-prompt');
         const raw = nativeSettings(context).persona_description;
