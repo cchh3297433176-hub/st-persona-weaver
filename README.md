@@ -6,6 +6,9 @@ SillyTavern 原生扩展插件。旨在利用 AI 智能生成、深度润色和�
 
 ## 来源与本 Fork 的新增功能
 
+开发和交接先看[维护索引：现有模块与动态人设规划](./docs/MAINTAINER-INDEX.md)。
+
+
 本仓库 Fork 自 Yellows & AI 的 [Persona Weaver](https://github.com/sisisisilviaxie-star/st-persona-weaver)，基于 [原版 v3.4.6](https://github.com/sisisisilviaxie-star/st-persona-weaver/tree/40c0f753c19f91629127f08a5b72f02657ccaa9b)，沿用原项目的 MIT 许可。
 
 **v3.5.0** 在 User 人设结果区新增「生成头像」。它读取编辑后的设定，沿用柏宝绘的「生成 tag」模型和当前出图配方，一次生成一张。头像可方形预览、重画，也可在确认后设为当前 Persona 的头像。
